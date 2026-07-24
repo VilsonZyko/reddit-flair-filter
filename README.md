@@ -24,7 +24,7 @@ A Manifest V3 Chrome extension that lets you block Reddit posts by their flair t
 ### Subreddit Profiles
 - **Multiple profiles** — create separate blocklists for different subreddits
 - **Auto-switching** — when you navigate to a subreddit, the popup and filter automatically activate the matching profile
-- **Global fallback** — when no subreddit profile matches (or on the home feed, r/all, r/popular), the Global profile's blocklist is used
+- **General fallback** — when no subreddit profile matches (or on the home feed, r/all, r/popular), the General profile's blocklist is used
 - **Inline rename** — click a profile name to rename it directly
 - **Subreddit chips** — attach one or more subreddits to a profile; remove them with a single click
 
@@ -33,7 +33,7 @@ A Manifest V3 Chrome extension that lets you block Reddit posts by their flair t
 - **One-click blocking** — click any suggested flair chip to add it to the blocklist instantly
 
 ### Counters
-- **Session count** — posts hidden since the filter was last enabled; resets when you toggle it off
+- **Session count** — cumulative posts hidden during your browsing session; resets when all Reddit tabs are closed, when Chrome is reopened, or when the filter is toggled off
 - **Lifetime count** — total posts hidden since installation; only ever increases
 - **Rules count** — number of active blocked flairs in the current profile
 

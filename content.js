@@ -269,26 +269,25 @@ function processPost(postEl, settings) {
     restorePost(postEl);
     const key = getPostKey(postEl);
     if (key) _filteredPostKeys.delete(key);
-    return;
+    return 0;
   }
 
   const flairs = extractFlairs(postEl);
   const { matched, matchedFlair } = matchesFlair(flairs, blockedFlairs);
 
+  let lifetimeDelta = 0;
   if (matched) {
     const key = getPostKey(postEl);
     if (key) {
-      // Session
       _filteredPostKeys.add(key);
-      // Lifetime — only if we haven't counted this key in this page session
       if (!_lifetimeCountedThisSession.has(key)) {
         _lifetimeCountedThisSession.add(key);
-        _lifetimeHiddenCount++;
+        lifetimeDelta = 1;
       }
     }
 
     const alreadyHidden = postEl.getAttribute(PROCESSED_ATTR) === filterMode;
-    if (alreadyHidden) return;
+    if (alreadyHidden) return lifetimeDelta;
 
     restorePost(postEl);
     postEl.setAttribute(PROCESSED_ATTR, filterMode);
@@ -305,6 +304,8 @@ function processPost(postEl, settings) {
     const key = getPostKey(postEl);
     if (key) _filteredPostKeys.delete(key);
   }
+
+  return lifetimeDelta;
 }
 
 function restorePost(postEl) {
@@ -329,21 +330,28 @@ function scanPosts(settings, elements) {
   const posts = elements
     ? elements
     : [...document.querySelectorAll(postSelector())];
-  posts.forEach(el => processPost(el, settings));
-  persistCounts();
+  let lifetimeDelta = 0;
+  posts.forEach(el => {
+    lifetimeDelta += processPost(el, settings);
+  });
+  persistCounts(lifetimeDelta);
 }
 
 /**
- * Sync session + lifetime counts to storage and update the badge.
+ * Sync tab count & badge to background.
  */
-function persistCounts() {
+function persistCounts(lifetimeDelta = 0) {
+  if (!isContextAlive()) return;
   try {
     const sessionCount = _filteredPostKeys.size;
     const enabled      = _currentSettings?.enabled !== false;
-    chrome.storage.local.set({
-      hiddenCount:         sessionCount,
-      lifetimeHiddenCount: _lifetimeHiddenCount,
-    });
+
+    chrome.runtime.sendMessage({
+      action:        'REPORT_TAB_HIDDEN_COUNT',
+      count:         sessionCount,
+      lifetimeDelta: lifetimeDelta,
+    }).catch(() => {});
+
     chrome.runtime.sendMessage({
       action:  'UPDATE_BADGE',
       count:   sessionCount,
@@ -378,9 +386,12 @@ function handleMutations(mutations) {
   clearTimeout(_debounceTimer);
   _debounceTimer = setTimeout(() => {
     if (!_currentSettings || _pendingNewPosts.size === 0) return;
-    _pendingNewPosts.forEach(p => processPost(p, _currentSettings));
+    let lifetimeDelta = 0;
+    _pendingNewPosts.forEach(p => {
+      lifetimeDelta += processPost(p, _currentSettings);
+    });
     _pendingNewPosts.clear();
-    persistCounts();
+    persistCounts(lifetimeDelta);
   }, DEBOUNCE_MS);
 }
 
@@ -408,11 +419,14 @@ async function loadSettings() {
   if (!profiles) {
     profiles = [{
       id:            'global',
-      name:          'Global',
+      name:          'General',
       subreddits:    [],
       blockedFlairs: stored.blockedFlairs || [],
     }];
     chrome.storage.local.set({ profiles });
+  } else {
+    // Migration: update 'Global' -> 'General'
+    profiles = profiles.map(p => p.id === 'global' && p.name === 'Global' ? { ...p, name: 'General' } : p);
   }
 
   const subreddit = getCurrentSubreddit();
@@ -540,6 +554,15 @@ function handleNavigation(resetSession = true) {
   // Extension was reloaded — stop doing anything chrome-API related.
   if (!isContextAlive() || !_currentSettings) return;
 
+  if (resetSession) {
+    try {
+      chrome.runtime.sendMessage({ action: 'REPORT_TAB_NAVIGATED' }).catch(() => {});
+    } catch {}
+
+    _filteredPostKeys.clear();
+    document.querySelectorAll(`.${STUB_CLASS}`).forEach(s => s.remove());
+  }
+
   const subreddit = getCurrentSubreddit();
   const profiles  = _currentSettings.profiles || [];
 
@@ -553,11 +576,6 @@ function handleNavigation(resetSession = true) {
   } catch {
     // Context invalidated between the check and the call — safe to ignore.
     return;
-  }
-
-  if (resetSession) {
-    _filteredPostKeys.clear();
-    document.querySelectorAll(`.${STUB_CLASS}`).forEach(s => s.remove());
   }
 
   scanPosts(_currentSettings);

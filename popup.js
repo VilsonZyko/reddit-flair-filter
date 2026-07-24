@@ -42,7 +42,7 @@ const subTags          = document.getElementById('subTags');
 let state = {
   enabled:         true,
   filterMode:      'remove',
-  profiles:        [{ id: 'global', name: 'Global', subreddits: [], blockedFlairs: [] }],
+  profiles:        [{ id: 'global', name: 'General', subreddits: [], blockedFlairs: [] }],
   activeProfileId: 'global',
 };
 
@@ -76,11 +76,13 @@ async function init() {
 
   // Migration: build profiles from old flat blockedFlairs key if needed
   if (Array.isArray(stored.profiles) && stored.profiles.length > 0) {
-    state.profiles = stored.profiles;
+    state.profiles = stored.profiles.map(p =>
+      p.id === 'global' && p.name === 'Global' ? { ...p, name: 'General' } : p
+    );
   } else {
     state.profiles = [{
       id:            'global',
-      name:          'Global',
+      name:          'General',
       subreddits:    [],
       blockedFlairs: stored.blockedFlairs || [],
     }];
@@ -92,7 +94,7 @@ async function init() {
     state.activeProfileId = 'global';
   }
 
-  // Quick stats from storage (refined below via live DOM query)
+  // Session + lifetime stats from storage
   sessionCountEl.textContent  = stored.hiddenCount        ?? 0;
   lifetimeCountEl.textContent = stored.lifetimeHiddenCount ?? 0;
 
@@ -101,23 +103,8 @@ async function init() {
   renderList();
   updateStats();
 
-  // Accurate session count from active tab's live DOM
-  requestAccurateCount();
-
   // Flair suggestions + subreddit detection + profile auto-switch
   requestPageFlairs();
-}
-
-// ── Accurate session count ─────────────────────────────────────────────────
-async function requestAccurateCount() {
-  try {
-    const tab = await getActiveTab();
-    if (!tab?.id) return;
-    const response = await chrome.tabs.sendMessage(tab.id, { action: 'GET_HIDDEN_COUNT' });
-    if (response?.count !== undefined) {
-      sessionCountEl.textContent = response.count;
-    }
-  } catch { /* Non-Reddit tab — keep stored value */ }
 }
 
 // ── UI State Application ───────────────────────────────────────────────────
@@ -356,8 +343,12 @@ async function notifyContentScript() {
 }
 
 // ── Master Toggle ──────────────────────────────────────────────────────────
-masterToggle.addEventListener('change', () => {
+masterToggle.addEventListener('change', async () => {
   state.enabled = masterToggle.checked;
+  if (!state.enabled) {
+    sessionCountEl.textContent = '0';
+    await chrome.storage.local.set({ hiddenCount: 0 });
+  }
   applyStateToUI();
   persist();
 });
@@ -565,7 +556,7 @@ importFile.addEventListener('change', async (e) => {
       // New format
       state.profiles = parsed.profiles.filter(p => p.id && p.name && Array.isArray(p.blockedFlairs));
       if (!state.profiles.find(p => p.id === 'global')) {
-        state.profiles.unshift({ id: 'global', name: 'Global', subreddits: [], blockedFlairs: [] });
+        state.profiles.unshift({ id: 'global', name: 'General', subreddits: [], blockedFlairs: [] });
       }
     } else if (Array.isArray(parsed.blockedFlairs)) {
       // Old single-profile format — load into global
