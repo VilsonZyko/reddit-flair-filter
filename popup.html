@@ -1,0 +1,243 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Reddit Flair Filter</title>
+  <!-- Inter font is bundled locally in fonts/ — no CDN dependency -->
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+
+  <!-- ──────────────────────────────────────────
+       HEADER  (Active Profile & Master Toggle)
+  ────────────────────────────────────────── -->
+  <header class="header">
+    <div class="header-brand">
+      <!-- PNG mascot icon replaces the old inline SVG stop-sign -->
+      <img src="icons/icon48.png" alt="Reddit Flair Filter Logo" class="header-logo" />
+      <div>
+        <h1 class="header-title">Flair Filter</h1>
+        <p class="header-sub">Reddit Post Blocker</p>
+      </div>
+    </div>
+
+    <!-- Master Toggle -->
+    <div class="master-toggle-wrap" title="Enable or disable all filtering">
+      <span class="toggle-label" id="toggleLabel">ON</span>
+      <label class="toggle-switch" for="masterToggle" aria-label="Master filter toggle">
+        <input type="checkbox" id="masterToggle" checked />
+        <span class="toggle-track">
+          <span class="toggle-thumb"></span>
+        </span>
+      </label>
+    </div>
+  </header>
+
+  <!-- ──────────────────────────────────────────
+       PROFILE BAR
+  ────────────────────────────────────────── -->
+  <div class="profile-bar" id="profileBar">
+    <div
+      class="profile-tabs"
+      id="profileTabs"
+      role="tablist"
+      aria-label="Filter profiles"
+    >
+      <!-- Populated by popup.js -->
+    </div>
+    <button
+      id="newProfileBtn"
+      class="btn profile-new-btn"
+      title="Create a new subreddit profile"
+      aria-label="Create new profile"
+    >
+      <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/>
+      </svg>
+    </button>
+  </div>
+
+  <!-- ──────────────────────────────────────────
+       PROFILE DETAIL  (hidden when Global is active)
+  ────────────────────────────────────────── -->
+  <div class="profile-detail hidden" id="profileDetail">
+    <div class="profile-detail-header">
+      <span
+        class="profile-name-edit"
+        id="profileDetailName"
+        contenteditable="true"
+        spellcheck="false"
+        role="textbox"
+        aria-label="Profile name — click to rename"
+        title="Click to rename this profile"
+      ></span>
+      <div class="profile-actions">
+        <button
+          id="addSubredditBtn"
+          class="btn btn-ghost btn-sm hidden"
+          aria-label="Add current subreddit to this profile"
+        ></button>
+        <button
+          id="deleteProfileBtn"
+          class="btn btn-ghost btn-sm btn-danger"
+          aria-label="Delete this profile"
+        >Delete</button>
+      </div>
+    </div>
+    <div class="sub-tags" id="subTags" aria-label="Subreddits in this profile">
+      <!-- Populated by popup.js -->
+    </div>
+  </div>
+
+  <!-- ──────────────────────────────────────────
+       STATS BAR  (Session · Lifetime · Rules)
+  ────────────────────────────────────────── -->
+  <div class="stats-bar">
+    <div class="stat" id="statSession">
+      <span class="stat-value" id="sessionCount">0</span>
+      <span class="stat-label">Session</span>
+    </div>
+    <div class="stat-divider"></div>
+    <div class="stat" id="statLifetime">
+      <span class="stat-value" id="lifetimeCount">0</span>
+      <span class="stat-label">Lifetime</span>
+    </div>
+    <div class="stat-divider"></div>
+    <div class="stat" id="statRules">
+      <span class="stat-value" id="rulesCount">0</span>
+      <span class="stat-label">Rules</span>
+    </div>
+  </div>
+
+  <!-- ──────────────────────────────────────────
+       FILTER MODE  (above blocklist)
+  ────────────────────────────────────────── -->
+  <section class="section" aria-labelledby="modeHeading">
+    <h2 class="section-title" id="modeHeading">Filter Mode</h2>
+    <div class="mode-options" role="radiogroup" aria-labelledby="modeHeading">
+      <label class="mode-option" for="modeRemove">
+        <input type="radio" name="filterMode" id="modeRemove" value="remove" />
+        <span class="mode-icon" aria-hidden="true">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/>
+            <path d="M10 11v6"/><path d="M14 11v6"/><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/>
+          </svg>
+        </span>
+        <span class="mode-text">
+          <strong>Remove</strong>
+          <small>Post disappears completely</small>
+        </span>
+      </label>
+
+      <label class="mode-option" for="modeCollapse">
+        <input type="radio" name="filterMode" id="modeCollapse" value="collapse" />
+        <span class="mode-icon" aria-hidden="true">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M17 3a2.828 2.828 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5L17 3z"/>
+          </svg>
+        </span>
+        <span class="mode-text">
+          <strong>Collapse</strong>
+          <small>Collapsed bar — click to reveal</small>
+        </span>
+      </label>
+    </div>
+  </section>
+
+  <!-- ──────────────────────────────────────────
+       1. BLOCKED FLAIRS LIST
+  ────────────────────────────────────────── -->
+  <section class="section section-list" aria-labelledby="listHeading">
+    <div class="list-header">
+      <h2 class="section-title" id="listHeading">Blocked Flairs</h2>
+      <button id="clearAllBtn" class="btn btn-ghost btn-sm" aria-label="Clear all blocked flairs" style="display:none;">
+        Clear all
+      </button>
+    </div>
+
+    <ul class="flair-list" id="flairList" role="list" aria-label="Blocked flairs list"></ul>
+
+    <div class="empty-state" id="emptyState" aria-hidden="false">
+      <svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <circle cx="12" cy="12" r="10"/>
+        <path d="M8 15h8M9 9h.01M15 9h.01"/>
+      </svg>
+      <p>No flairs blocked yet.</p>
+      <small>Use the suggestions below or type a flair name to get started.</small>
+    </div>
+  </section>
+
+  <!-- ──────────────────────────────────────────
+       2. FLAIR SUGGESTIONS  (middle — from current page + API)
+  ────────────────────────────────────────── -->
+  <section class="section section-suggest hidden" id="suggestSection" aria-labelledby="suggestHeading">
+    <h2 class="section-title" id="suggestHeading">Flairs on this page</h2>
+    <div class="suggest-list" id="suggestList" role="list" aria-label="Flair suggestions">
+      <!-- Populated by popup.js -->
+    </div>
+    <p class="suggest-hint">Click a flair to instantly block it</p>
+  </section>
+
+  <!-- ──────────────────────────────────────────
+       3. BLOCK A FLAIR  (manual entry — below suggestions)
+  ────────────────────────────────────────── -->
+  <section class="section" aria-labelledby="addHeading">
+    <h2 class="section-title" id="addHeading">Block a Flair</h2>
+    <div class="input-row">
+      <input
+        type="text"
+        id="flairInput"
+        class="flair-input"
+        placeholder="e.g. Discussion, News, Meme…"
+        maxlength="120"
+        autocomplete="off"
+        spellcheck="false"
+        aria-label="Flair text to block"
+      />
+      <button id="addBtn" class="btn btn-primary" aria-label="Add flair to blocklist">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/>
+        </svg>
+        Add
+      </button>
+    </div>
+    <p class="input-hint" id="inputHint" role="alert" aria-live="polite"></p>
+  </section>
+
+
+
+  <!-- ──────────────────────────────────────────
+       EXPORT / IMPORT
+  ────────────────────────────────────────── -->
+  <section class="section section-tools" aria-labelledby="toolsHeading">
+    <h2 class="section-title" id="toolsHeading">Data</h2>
+    <div class="tools-row">
+      <button id="exportBtn" class="btn btn-ghost btn-sm" title="Download your settings as a JSON file">
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+          <polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/>
+        </svg>
+        Export settings
+      </button>
+      <button id="importBtn" class="btn btn-ghost btn-sm" title="Restore settings from a JSON file" aria-controls="importFile">
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+          <polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/>
+        </svg>
+        Import settings
+      </button>
+      <input type="file" id="importFile" accept=".json" style="display:none" aria-hidden="true" tabindex="-1" />
+    </div>
+  </section>
+
+  <!-- ──────────────────────────────────────────
+       FOOTER
+  ────────────────────────────────────────── -->
+  <footer class="footer">
+    Matching is <strong>case-insensitive</strong> &amp; partial-match aware.
+  </footer>
+
+  <script src="popup.js"></script>
+</body>
+</html>

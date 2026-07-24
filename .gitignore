@@ -1,0 +1,18 @@
+# Development utilities — not part of the published extension
+generate-icons.js
+bundle-fonts.ps1
+
+# OS artifacts
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Editor
+.vscode/
+*.swp
+*.swo
+
+# The fonts/ directory contains downloaded files.
+# They are NOT committed to git — run bundle-fonts.ps1 to regenerate them.
+# Uncomment the line below to exclude them from the repository.
+# fonts/
