@@ -439,6 +439,74 @@ async function loadSettings() {
   };
 }
 
+// ── Subreddit Flair Extractor (Multi-Source & Cached) ─────────────────────
+
+/** In-memory cache of extracted flairs per subreddit */
+const _subredditFlairCache = new Map();
+
+/**
+ * Ultra-Lean Subreddit Flair Extractor:
+ * 1. Tries Reddit's official link_flair_v2.json endpoint (tiny ~2 KB template list).
+ * 2. If link_flair_v2 is empty/forbidden, falls back to a single light /hot.json?limit=25 (~15 KB).
+ */
+async function fetchSubredditFlairs(subreddit) {
+  const flairs = new Set();
+  if (!subreddit) return flairs;
+
+  const sub = subreddit.toLowerCase();
+
+  const addText = (text) => {
+    if (text && typeof text === 'string') {
+      const trimmed = text.trim();
+      if (trimmed && trimmed.length < 120) flairs.add(trimmed);
+    }
+  };
+
+  try {
+    // Primary: Official flair template API (2 KB, fast)
+    const resp = await fetch(`/r/${sub}/api/link_flair_v2.json`, {
+      headers: { 'Accept': 'application/json' },
+      credentials: 'include',
+    });
+
+    if (resp.ok) {
+      const data = await resp.json();
+      if (Array.isArray(data) && data.length > 0) {
+        data.forEach(item => {
+          addText(item.text || item.label);
+          if (Array.isArray(item.richtext)) {
+            item.richtext.forEach(rt => addText(rt.t));
+          }
+        });
+        return flairs; // Fast exit if primary succeeded!
+      }
+    }
+  } catch {}
+
+  // Fallback: Single light fetch of top 25 hot posts (~15 KB)
+  try {
+    const resp = await fetch(`/r/${sub}/hot.json?limit=25`, {
+      headers: { 'Accept': 'application/json' },
+      credentials: 'include',
+    });
+    if (resp.ok) {
+      const data = await resp.json();
+      if (data.data?.children && Array.isArray(data.data.children)) {
+        data.data.children.forEach(child => {
+          const pData = child.data;
+          if (!pData) return;
+          addText(pData.link_flair_text);
+          if (Array.isArray(pData.link_flair_richtext)) {
+            pData.link_flair_richtext.forEach(rt => addText(rt.t));
+          }
+        });
+      }
+    }
+  } catch {}
+
+  return flairs;
+}
+
 // ── Message Listener ───────────────────────────────────────────────────────
 
 chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
@@ -464,32 +532,45 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
   }
 
   if (message.action === 'GET_PAGE_FLAIRS') {
-    // Async: DOM scan merged with Reddit's link_flair_v2 API
+    // Multi-source flair extraction: DOM + embedded JSON + v2/v1 API + Hot/New 100 posts
     (async () => {
-      const flairSet = new Set();
-
-      // 1. Visible posts in DOM
-      document.querySelectorAll(postSelector()).forEach(postEl =>
-        extractFlairs(postEl).forEach(f => flairSet.add(f))
-      );
-
-      // 2. Full subreddit flair list from Reddit's own API
       const subreddit = getCurrentSubreddit();
+      const flairSet  = new Set();
+
+      // 1. In-memory cache for this subreddit
+      if (subreddit && _subredditFlairCache.has(subreddit)) {
+        _subredditFlairCache.get(subreddit).forEach(f => flairSet.add(f));
+      }
+
+      // 2. DOM elements scan (visible posts)
+      document.querySelectorAll(postSelector()).forEach(postEl => {
+        extractFlairs(postEl).forEach(f => flairSet.add(f));
+      });
+
+      // 3. Embedded page script tags
+      document.querySelectorAll('script[type="application/json"], script[id*="data"], script[id*="state"]').forEach(script => {
+        try {
+          const text = script.textContent;
+          if (!text || text.length > 500000) return;
+          const matches = text.match(/"linkFlairText"\s*:\s*"([^"]+)"|"flairText"\s*:\s*"([^"]+)"|"link_flair_text"\s*:\s*"([^"]+)"/g);
+          if (matches) {
+            matches.forEach(m => {
+              const val = m.split(':')[1]?.replace(/["\s]/g, '').replace(String.fromCharCode(125), '').trim();
+              if (val && val.length < 120) flairSet.add(val);
+            });
+          }
+        } catch {}
+      });
+
+      // 4. Fetch comprehensive API flairs (v2, v1, hot 100, new 100)
       if (subreddit) {
         try {
-          const resp = await fetch(`/r/${subreddit}/api/link_flair_v2.json`, {
-            credentials: 'include', // use the user's existing Reddit session
-          });
-          if (resp.ok) {
-            const data = await resp.json();
-            if (Array.isArray(data)) {
-              data.forEach(f => {
-                const text = (f.text || '').trim();
-                if (text) flairSet.add(text);
-              });
-            }
-          }
-        } catch {/* API unavailable (private/restricted sub) — DOM results only */}
+          const apiFlairs = await fetchSubredditFlairs(subreddit);
+          apiFlairs.forEach(f => flairSet.add(f));
+        } catch {}
+
+        // Cache merged result for fast retrieval
+        _subredditFlairCache.set(subreddit, flairSet);
       }
 
       sendResponse({

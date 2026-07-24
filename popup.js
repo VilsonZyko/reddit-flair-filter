@@ -465,36 +465,40 @@ chrome.storage.onChanged.addListener((changes) => {
 
 // ── Flair Suggestions ─────────────────────────────────────────────────────
 async function requestPageFlairs() {
+  let targetProfileId = 'global';
   try {
     const tab = await getActiveTab();
-    if (!tab?.id) return;
-    const response = await chrome.tabs.sendMessage(tab.id, { action: 'GET_PAGE_FLAIRS' });
+    if (tab?.id) {
+      const response = await chrome.tabs.sendMessage(tab.id, { action: 'GET_PAGE_FLAIRS' });
+      _currentSubreddit = response?.subreddit || null;
 
-    _currentSubreddit = response?.subreddit || null;
+      if (_currentSubreddit) {
+        const matching = state.profiles.find(p =>
+          p.id !== 'global' &&
+          p.subreddits.some(s => s.toLowerCase() === _currentSubreddit.toLowerCase())
+        );
+        if (matching) targetProfileId = matching.id;
+      }
 
-    // Auto-switch to a matching subreddit profile if one exists
-    if (_currentSubreddit) {
-      const matching = state.profiles.find(p =>
-        p.id !== 'global' &&
-        p.subreddits.some(s => s.toLowerCase() === _currentSubreddit.toLowerCase())
-      );
-      if (matching && matching.id !== state.activeProfileId) {
-        state.activeProfileId = matching.id;
-        chrome.storage.local.set({ activeProfileId: matching.id });
-        renderProfiles();
-        renderList();
-        updateStats();
+      if (Array.isArray(response?.flairs) && response.flairs.length > 0) {
+        _lastSuggestions = response.flairs;
+        renderSuggestions(_lastSuggestions);
       }
     }
+  } catch {
+    _currentSubreddit = null;
+  }
 
-    // Refresh detail now that we know the subreddit
-    renderProfileDetail();
+  // Switch to target profile (General if no matching subreddit profile found)
+  if (targetProfileId !== state.activeProfileId) {
+    state.activeProfileId = targetProfileId;
+    chrome.storage.local.set({ activeProfileId: targetProfileId });
+    renderProfiles();
+    renderList();
+    updateStats();
+  }
 
-    if (Array.isArray(response?.flairs) && response.flairs.length > 0) {
-      _lastSuggestions = response.flairs;
-      renderSuggestions(_lastSuggestions);
-    }
-  } catch { /* Non-Reddit tab — suggestions + subreddit detection skipped */ }
+  renderProfileDetail();
 }
 
 function renderSuggestions(flairs) {

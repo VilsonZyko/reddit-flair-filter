@@ -66,8 +66,9 @@ chrome.tabs.onRemoved.addListener((tabId) => {
 
     chrome.tabs.query({ url: ['*://www.reddit.com/*', '*://old.reddit.com/*'] }, (redditTabs) => {
       if (!redditTabs || redditTabs.length === 0) {
-        // All Reddit tabs closed! Reset session counters completely
+        // All Reddit tabs closed! Reset session counters and active profile back to General
         chrome.storage.local.set({
+          activeProfileId:       'global',
           hiddenCount:           0,
           closedTabsHiddenCount: 0,
           tabHiddenCounts:       {},
