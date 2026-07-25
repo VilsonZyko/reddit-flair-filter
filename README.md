@@ -50,12 +50,12 @@ A Manifest V3 Chrome extension that lets you block Reddit posts by their flair t
 ---
 
 ## Installation
-<!--
+
 ### From the Chrome Web Store *(recommended)*
-1. Visit the [Chrome Web Store listing](#) *(link added after publication)*
+1. Visit the [Chrome Web Store listing](#) *https://chromewebstore.google.com/detail/agkmelnndepjnnhockpepoeonceleodi?utm_source=item-share-cp*
 2. Click **Add to Chrome**
 3. Pin the extension via the puzzle-piece icon in your toolbar
--->
+
 ### From Source (Developer Mode)
 1. Clone or download this repository and extract it
 2. Run `bundle-fonts.ps1` once from PowerShell to download the bundled Inter font:
