@@ -15,6 +15,7 @@
 const masterToggle    = document.getElementById('masterToggle');
 const toggleLabel     = document.getElementById('toggleLabel');
 const flairInput      = document.getElementById('flairInput');
+const flairDatalist   = document.getElementById('flairDatalist');
 const addBtn          = document.getElementById('addBtn');
 const inputHint       = document.getElementById('inputHint');
 const flairList       = document.getElementById('flairList');
@@ -63,6 +64,17 @@ function generateId() {
   return 'p_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5);
 }
 
+function formatCompactCount(num) {
+  const n = Number(num) || 0;
+  if (n < 1000) return String(n);
+  if (n < 1000000) {
+    const val = Math.floor(n / 100) / 10;
+    return (val % 1 === 0 ? val.toFixed(0) : val.toFixed(1)) + 'k';
+  }
+  const val = Math.floor(n / 100000) / 10;
+  return (val % 1 === 0 ? val.toFixed(0) : val.toFixed(1)) + 'M';
+}
+
 // ── Init ───────────────────────────────────────────────────────────────────
 async function init() {
   const stored = await chrome.storage.local.get([
@@ -95,8 +107,14 @@ async function init() {
   }
 
   // Session + lifetime stats from storage
-  sessionCountEl.textContent  = stored.hiddenCount        ?? 0;
-  lifetimeCountEl.textContent = stored.lifetimeHiddenCount ?? 0;
+  const sessionVal  = Number(stored.hiddenCount)        || 0;
+  const lifetimeVal = Number(stored.lifetimeHiddenCount) || 0;
+
+  sessionCountEl.textContent  = sessionVal.toLocaleString();
+  sessionCountEl.title        = `${sessionVal.toLocaleString()} posts hidden this session`;
+
+  lifetimeCountEl.textContent = formatCompactCount(lifetimeVal);
+  lifetimeCountEl.title       = `${lifetimeVal.toLocaleString()} total posts hidden lifetime`;
 
   applyStateToUI();
   renderProfiles();
@@ -138,6 +156,14 @@ function renderProfiles() {
   });
 
   renderProfileDetail();
+
+  // Auto-scroll active profile tab into view
+  const activeTab = profileTabs.querySelector('.profile-tab.active');
+  if (activeTab) {
+    setTimeout(() => {
+      activeTab.scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'center' });
+    }, 40);
+  }
 }
 
 function selectProfile(profileId) {
@@ -190,6 +216,17 @@ function renderProfileDetail() {
   }
 }
 
+function selectElementText(el) {
+  if (!el) return;
+  try {
+    const range = document.createRange();
+    range.selectNodeContents(el);
+    const sel = window.getSelection();
+    sel.removeAllRanges();
+    sel.addRange(range);
+  } catch {}
+}
+
 // ── Profile CRUD ───────────────────────────────────────────────────────────
 function createProfile() {
   const id = generateId();
@@ -204,8 +241,6 @@ function createProfile() {
   renderList();
   renderSuggestions(_lastSuggestions);
   persist();
-  // Focus name field so the user can rename immediately
-  setTimeout(() => profileDetailName?.focus(), 60);
 }
 
 function deleteActiveProfile() {
@@ -226,8 +261,26 @@ function addSubredditToProfile(subreddit) {
   const lc = subreddit.toLowerCase();
   if (prof.subreddits.some(s => s.toLowerCase() === lc)) return;
   prof.subreddits.push(subreddit);
-  renderProfileDetail();
+
+  // Auto-suggest profile name as r/subreddit if name is still default ("Profile X")
+  if (/^Profile \d+$/i.test(prof.name.trim())) {
+    let suggestedName = `r/${subreddit}`;
+    // If a profile with this exact name already exists, keep default
+    if (!state.profiles.some(p => p.id !== prof.id && p.name.toLowerCase() === suggestedName.toLowerCase())) {
+      prof.name = suggestedName;
+    }
+  }
+
+  renderProfiles();
   persist();
+
+  // Focus & select name text for easy user confirmation or modification after adding the subreddit
+  setTimeout(() => {
+    if (profileDetailName && state.activeProfileId !== 'global') {
+      profileDetailName.focus();
+      selectElementText(profileDetailName);
+    }
+  }, 60);
 }
 
 function removeSubredditFromProfile(sub) {
@@ -239,6 +292,17 @@ function removeSubredditFromProfile(sub) {
 }
 
 // ── Inline profile name editing ────────────────────────────────────────────
+profileDetailName.addEventListener('input', () => {
+  const prof = getActiveProfile();
+  if (!prof || prof.id === 'global') return;
+  const newName = profileDetailName.textContent.trim();
+  if (newName) {
+    prof.name = newName;
+    const activeTab = profileTabs.querySelector('.profile-tab.active');
+    if (activeTab) activeTab.textContent = newName;
+  }
+});
+
 profileDetailName.addEventListener('blur', () => {
   const prof = getActiveProfile();
   if (!prof || prof.id === 'global') return;
@@ -385,6 +449,16 @@ flairInput.addEventListener('keydown', e => {
   if (e.key === 'Enter') addFlair();
   else clearHint();
 });
+flairInput.addEventListener('input', () => {
+  clearHint();
+  const query = flairInput.value.trim().toLowerCase();
+  if (_lastSuggestions && _lastSuggestions.length > 0) {
+    const filtered = query
+      ? _lastSuggestions.filter(f => f.toLowerCase().includes(query))
+      : _lastSuggestions;
+    renderSuggestions(filtered, false); // don't overwrite datalist while typing
+  }
+});
 
 // ── Remove Flair ───────────────────────────────────────────────────────────
 function removeFlair(flairText, liEl) {
@@ -434,10 +508,14 @@ function clearHint() {
 // ── Live Count + Profile Updates from storage ─────────────────────────────
 chrome.storage.onChanged.addListener((changes) => {
   if (changes.hiddenCount?.newValue !== undefined) {
-    sessionCountEl.textContent = changes.hiddenCount.newValue;
+    const val = Number(changes.hiddenCount.newValue) || 0;
+    sessionCountEl.textContent = val.toLocaleString();
+    sessionCountEl.title        = `${val.toLocaleString()} posts hidden this session`;
   }
   if (changes.lifetimeHiddenCount?.newValue !== undefined) {
-    lifetimeCountEl.textContent = changes.lifetimeHiddenCount.newValue;
+    const val = Number(changes.lifetimeHiddenCount.newValue) || 0;
+    lifetimeCountEl.textContent = formatCompactCount(val);
+    lifetimeCountEl.title       = `${val.toLocaleString()} total posts hidden lifetime`;
   }
   // SPA navigation: content.js writes activeProfileId when the URL changes
   if (changes.activeProfileId?.newValue !== undefined) {
@@ -501,8 +579,16 @@ async function requestPageFlairs() {
   renderProfileDetail();
 }
 
-function renderSuggestions(flairs) {
-  if (!flairs || flairs.length === 0) return;
+function renderSuggestions(flairs, updateDatalist = true) {
+  if (updateDatalist && flairDatalist) {
+    flairDatalist.innerHTML = '';
+  }
+
+  if (!flairs || flairs.length === 0) {
+    suggestSection.classList.add('hidden');
+    suggestList.innerHTML = '';
+    return;
+  }
 
   const prof      = getActiveProfile();
   const available = flairs.filter(f => {
@@ -510,7 +596,19 @@ function renderSuggestions(flairs) {
     return !prof.blockedFlairs.some(b => b.toLowerCase() === fl);
   });
 
-  if (available.length === 0) { suggestSection.classList.add('hidden'); return; }
+  if (updateDatalist && flairDatalist) {
+    available.forEach(flair => {
+      const opt = document.createElement('option');
+      opt.value = flair;
+      flairDatalist.appendChild(opt);
+    });
+  }
+
+  if (available.length === 0) {
+    suggestSection.classList.add('hidden');
+    suggestList.innerHTML = '';
+    return;
+  }
 
   suggestSection.classList.remove('hidden');
   suggestList.innerHTML = '';
@@ -584,6 +682,16 @@ importFile.addEventListener('change', async (e) => {
   }
   e.target.value = '';
 });
+
+// ── Profile Bar Horizontal Scroll ────────────────────────
+if (profileTabs) {
+  profileTabs.addEventListener('wheel', (e) => {
+    if (e.deltaY !== 0) {
+      e.preventDefault();
+      profileTabs.scrollLeft += e.deltaY;
+    }
+  }, { passive: false });
+}
 
 // ── Boot ──────────────────────────────────────────────────────────────────
 init();

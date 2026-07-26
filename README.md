@@ -58,15 +58,11 @@ A Manifest V3 Chrome extension that lets you block Reddit posts by their flair t
 
 ### From Source (Developer Mode)
 1. Clone or download this repository and extract it
-2. Run `bundle-fonts.ps1` once from PowerShell to download the bundled Inter font:
-   ```powershell
-   powershell -ExecutionPolicy Bypass -File bundle-fonts.ps1
-   ```
-3. Open Chrome → `chrome://extensions`
-4. Enable **Developer mode** (top-right toggle)
-5. Click **Load unpacked** → select the `reddit-flair-filter` folder
+2. Open Chrome → `chrome://extensions`
+3. Enable **Developer mode** (top-right toggle)
+4. Click **Load unpacked** → select the `reddit-flair-filter` folder
 
-> `generate-icons.js` and `bundle-fonts.ps1` are development utilities — Chrome ignores them.
+> Note: All required Inter fonts and extension icons are pre-bundled in the repository. `bundle-fonts.ps1` and `generate-icons.js` are dev scripts used during build packaging.
 
 ---
 
@@ -126,7 +122,7 @@ reddit-flair-filter/
 ├── popup.js             # Popup logic — profiles, storage, UI, messaging
 ├── styles.css           # Dark glassmorphism theme (local fonts, no CDN)
 ├── background.js        # Service worker — install defaults, badge, keyboard shortcut
-├── fonts/               # Bundled Inter font (run bundle-fonts.ps1 once)
+├── fonts/               # Pre-bundled Inter font files
 │   ├── inter-400.ttf
 │   ├── inter-500.ttf
 │   ├── inter-600.ttf

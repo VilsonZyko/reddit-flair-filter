@@ -643,13 +643,29 @@ body::-webkit-scrollbar-thumb { background: var(--bg-raised); border-radius: 99p
   align-items: center;
   overflow-x: auto;
   flex: 1;
-  scrollbar-width: none;
-  -ms-overflow-style: none;
-  gap: 2px;
-  padding: 5px 8px;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(255, 255, 255, 0.2) transparent;
+  gap: 4px;
+  padding: 6px 12px 6px 8px;
+  scroll-behavior: smooth;
 }
 
-.profile-tabs::-webkit-scrollbar { display: none; }
+.profile-tabs::-webkit-scrollbar {
+  height: 3px;
+}
+
+.profile-tabs::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.profile-tabs::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.15);
+  border-radius: 99px;
+}
+
+.profile-tabs:hover::-webkit-scrollbar-thumb {
+  background: rgba(255, 69, 0, 0.5);
+}
 
 .profile-tab {
   flex-shrink: 0;
