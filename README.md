@@ -52,7 +52,7 @@ A Manifest V3 Chrome extension that lets you block Reddit posts by their flair t
 ## Installation
 
 ### From the Chrome Web Store *(recommended)*
-1. Visit the [Chrome Web Store listing](#) *https://chromewebstore.google.com/detail/agkmelnndepjnnhockpepoeonceleodi?utm_source=item-share-cp*
+1. Visit the [Chrome Web Store listing](https://chromewebstore.google.com/detail/agkmelnndepjnnhockpepoeonceleodi)
 2. Click **Add to Chrome**
 3. Pin the extension via the puzzle-piece icon in your toolbar
 
