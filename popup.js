@@ -38,6 +38,17 @@ const profileDetailName= document.getElementById('profileDetailName');
 const addSubredditBtn  = document.getElementById('addSubredditBtn');
 const deleteProfileBtn = document.getElementById('deleteProfileBtn');
 const subTags          = document.getElementById('subTags');
+const menuBtn          = document.getElementById('menuBtn');
+const closeMenuBtn     = document.getElementById('closeMenuBtn');
+const menuOverlay      = document.getElementById('menuOverlay');
+
+if (menuBtn && closeMenuBtn && menuOverlay) {
+  menuBtn.addEventListener('click', () => menuOverlay.classList.remove('hidden'));
+  closeMenuBtn.addEventListener('click', () => menuOverlay.classList.add('hidden'));
+  menuOverlay.addEventListener('click', (e) => {
+    if (e.target === menuOverlay) menuOverlay.classList.add('hidden');
+  });
+}
 
 // ── State ──────────────────────────────────────────────────────────────────
 let state = {

@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Reddit Flair Filter",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "description": "Hide or collapse Reddit posts by flair with one click. Works on modern & old Reddit, survives infinite scroll, zero tracking.",
   "permissions": [
     "storage",
