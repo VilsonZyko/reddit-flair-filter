@@ -7,24 +7,47 @@
  *  - Old Reddit   (old.reddit.com — classic div.thing layout)
  *
  * Features:
+ *  - Multi-tier flair extraction: DOM attributes, SSR JSON, & Batched Info API
+ *  - MutationObserver with attribute watching for deferred flair hydration
+ *  - Subreddit-scoped flair suggestion isolation (never mixes homepage flairs into subreddits)
  *  - Profile-aware flair matching: subreddit profiles replace global list
- *  - Session hidden count (resets when filter toggled off)
+ *  - Session hidden count (resets when filter toggled off / tabs close)
  *  - Lifetime hidden count (only goes up, persisted forever)
- *  - GET_PAGE_FLAIRS: merges DOM scan + Reddit link_flair_v2 API
- *  - MutationObserver for infinite-scroll, debounced at 120 ms
- *  - SPA-navigation aware (soft-nav events + popstate)
+ *  - GET_PAGE_FLAIRS: merges DOM scan + cached subreddit flairs + Reddit link_flair_v2 API
+ *  - SPA-navigation aware (soft-nav events + pushState/popstate)
  */
 
 'use strict';
 
 // ── Constants ──────────────────────────────────────────────────────────────
 
-const SHREDDIT_FLAIR_ATTRS = ['flair-text', 'post-flair-text', 'badge-label'];
+const SHREDDIT_FLAIR_ATTRS = ['flair-text', 'post-flair-text', 'badge-label', 'data-flair-text'];
 const STUB_CLASS       = 'rff-stub';
 const STUB_ATTR        = 'data-rff-flair';
 const PROCESSED_ATTR   = 'data-rff-processed';
 const ORIGINAL_DISPLAY = 'data-rff-original-display';
 const DEBOUNCE_MS      = 120;
+const BATCH_DEBOUNCE_MS = 50;
+
+// ── Layout Detection & Navigation Constants ────────────────────────────────
+
+function isOldReddit() {
+  return location.hostname === 'old.reddit.com';
+}
+
+/**
+ * Home-feed subreddits that should always fall back to the Global profile.
+ */
+const HOME_SUBS = new Set(['all', 'popular', 'friends']);
+
+/**
+ * Extract the current subreddit from the URL path (lowercase), or null.
+ * Works on both modern and old Reddit.
+ */
+function getCurrentSubreddit() {
+  const match = location.pathname.match(/^\/r\/([^/]+)/i);
+  return match ? match[1].toLowerCase() : null;
+}
 
 // ── Per-page counters ──────────────────────────────────────────────────────
 
@@ -40,44 +63,211 @@ const _lifetimeCountedThisSession = new Set();
 /** In-memory lifetime total; loaded from storage on boot, incremented locally. */
 let _lifetimeHiddenCount = 0;
 
-// ── Layout Detection ───────────────────────────────────────────────────────
+// ── Post Flair Cache & Batch Fetch Queue ───────────────────────────────────
 
-function isOldReddit() {
-  return location.hostname === 'old.reddit.com';
+/**
+ * In-memory map of post keys (ID, fullname, permalink) to their flair data.
+ * Structure: Map<string, { flairs: string[], subreddit: string | null }>
+ */
+const _postFlairCache = new Map();
+
+/** Post IDs pending batch info query */
+const _pendingBatchPostIds = new Set();
+
+/** Post IDs already requested or resolved to avoid duplicate fetches */
+const _fetchedPostIds = new Set();
+
+let _batchFetchTimer = null;
+
+function normalizePermalink(link) {
+  if (typeof link !== 'string') return '';
+  try {
+    const url = new URL(link, location.origin);
+    return url.pathname.replace(/\/$/, '').toLowerCase();
+  } catch {
+    return link.replace(/\/$/, '').toLowerCase();
+  }
 }
 
 /**
- * Extract the current subreddit from the URL path (lowercase), or null.
- * Works on both modern and old Reddit.
+ * Stores extracted post flairs into the fast lookup cache under multiple key aliases.
+ * Automatically attributes post flairs to their specific subreddit.
  */
-function getCurrentSubreddit() {
-  const match = location.pathname.match(/^\/r\/([^/]+)/i);
-  return match ? match[1].toLowerCase() : null;
+function storePostFlairs(id, permalink, flairs, subreddit = null) {
+  if (!Array.isArray(flairs) || flairs.length === 0) return;
+
+  const validFlairs = flairs
+    .filter(f => typeof f === 'string' && f.trim().length > 0)
+    .map(f => f.trim());
+
+  if (validFlairs.length === 0) return;
+
+  let sub = subreddit;
+  if (!sub && permalink) {
+    const m = permalink.match(/\/r\/([^/]+)/i);
+    if (m) sub = m[1];
+  }
+  if (!sub) {
+    const curr = getCurrentSubreddit();
+    if (curr && !HOME_SUBS.has(curr)) sub = curr;
+  }
+  const normalizedSub = sub ? sub.toLowerCase() : null;
+
+  const mergeEntry = (existing) => {
+    const existingFlairs = existing?.flairs || [];
+    const merged = [...new Set([...existingFlairs, ...validFlairs])];
+    return {
+      flairs: merged,
+      subreddit: normalizedSub || existing?.subreddit || null,
+    };
+  };
+
+  if (id && typeof id === 'string') {
+    const rawId = id.trim();
+    const cleanId = rawId.replace(/^t3_/, '');
+    const fullId = `t3_${cleanId}`;
+
+    const updated = mergeEntry(_postFlairCache.get(fullId));
+    _postFlairCache.set(rawId, updated);
+    _postFlairCache.set(cleanId, updated);
+    _postFlairCache.set(fullId, updated);
+  }
+
+  if (permalink && typeof permalink === 'string') {
+    const norm = normalizePermalink(permalink);
+    if (norm) {
+      const updated = mergeEntry(_postFlairCache.get(norm));
+      _postFlairCache.set(norm, updated);
+      _postFlairCache.set(permalink, updated);
+    }
+  }
+
+  // If associated with a subreddit, also register into the subreddit flair cache
+  if (normalizedSub) {
+    const subFlairs = _subredditFlairCache.get(normalizedSub) || new Set();
+    validFlairs.forEach(f => subFlairs.add(f));
+    _subredditFlairCache.set(normalizedSub, subFlairs);
+  }
 }
+
+/**
+ * Ingests a batch of post data objects from the API batch resolver.
+ */
+function ingestPostDataBatch(posts) {
+  if (!Array.isArray(posts) || posts.length === 0) return;
+
+  posts.forEach(post => {
+    if (post && (post.id || post.permalink) && Array.isArray(post.flairs)) {
+      storePostFlairs(post.id, post.permalink, post.flairs, post.subreddit || null);
+    }
+  });
+
+  if (_currentSettings) {
+    scanPosts(_currentSettings);
+  }
+}
+
+// ── Batch Info API Resolver ────────────────────────────────────────────────
+
+function queuePostIdForFlairFetch(postId) {
+  if (!postId || typeof postId !== 'string') return;
+  const cleanId = postId.trim().replace(/^t3_/, '');
+  const fullId = `t3_${cleanId}`;
+
+  if (_fetchedPostIds.has(fullId) || _pendingBatchPostIds.has(fullId)) return;
+  _pendingBatchPostIds.add(fullId);
+
+  if (_batchFetchTimer !== null) clearTimeout(_batchFetchTimer);
+  _batchFetchTimer = setTimeout(flushBatchFlairFetch, BATCH_DEBOUNCE_MS);
+}
+
+async function flushBatchFlairFetch() {
+  if (_pendingBatchPostIds.size === 0) return;
+
+  const idsToFetch = [..._pendingBatchPostIds].slice(0, 100);
+  idsToFetch.forEach(id => {
+    _pendingBatchPostIds.delete(id);
+    _fetchedPostIds.add(id);
+  });
+
+  try {
+    const url = `/api/info.json?id=${idsToFetch.join(',')}`;
+    const resp = await fetch(url, {
+      headers: { Accept: 'application/json' },
+      credentials: 'include',
+    });
+
+    if (!resp.ok) return;
+    const data = await resp.json();
+    const children = data?.data?.children;
+
+    if (Array.isArray(children)) {
+      const extractedPosts = [];
+      children.forEach(child => {
+        const pData = child?.data;
+        if (!pData) return;
+
+        const flairs = new Set();
+        if (pData.link_flair_text) flairs.add(pData.link_flair_text.trim());
+        if (Array.isArray(pData.link_flair_richtext)) {
+          pData.link_flair_richtext.forEach(rt => {
+            if (rt?.t) flairs.add(rt.t.trim());
+          });
+        }
+
+        extractedPosts.push({
+          id: pData.name || pData.id,
+          permalink: pData.permalink,
+          subreddit: pData.subreddit ? pData.subreddit.toLowerCase() : null,
+          flairs: [...flairs],
+        });
+      });
+
+      ingestPostDataBatch(extractedPosts);
+    }
+  } catch {}
+
+  if (_pendingBatchPostIds.size > 0) {
+    if (_batchFetchTimer !== null) clearTimeout(_batchFetchTimer);
+    _batchFetchTimer = setTimeout(flushBatchFlairFetch, 20);
+  }
+}
+
+// ── Embedded SSR Script Parser ─────────────────────────────────────────────
+
+function extractEmbeddedScriptFlairs() {
+  document.querySelectorAll('script[type="application/json"], script[id*="data"], script[id*="state"]').forEach(script => {
+    try {
+      const text = script.textContent;
+      if (!text || text.length > 3000000) return;
+
+      const postMatches = text.matchAll(/"(t3_[a-z0-9]+)":\s*\{[^}]*?"(linkFlairText|link_flair_text|flairText)"\s*:\s*"([^"]+)"/gi);
+      for (const match of postMatches) {
+        const id = match[1];
+        const flair = match[3];
+        if (id && flair) {
+          storePostFlairs(id, null, [flair]);
+        }
+      }
+    } catch {}
+  });
+}
+
+// ── Profile and Settings Management ────────────────────────────────────────
 
 /**
  * Compute the effective blocked-flair list for the current subreddit.
- *
- * Rules:
- *  - If one or more non-global profiles list the current subreddit →
- *    use ONLY those profiles' flairs (they replace the global list entirely).
- *  - Otherwise → fall back to the global profile's flairs.
- *
- * @param {object[]} profiles
- * @param {string|null} subreddit — lowercase subreddit name
- * @returns {string[]}
  */
 function getEffectiveBlockedFlairs(profiles, subreddit) {
   if (!Array.isArray(profiles) || profiles.length === 0) return [];
 
-  if (subreddit) {
+  if (subreddit && !HOME_SUBS.has(subreddit)) {
     const subProfiles = profiles.filter(p =>
       p.id !== 'global' &&
       Array.isArray(p.subreddits) &&
       p.subreddits.some(s => s.toLowerCase() === subreddit)
     );
     if (subProfiles.length > 0) {
-      // Subreddit-specific profiles completely replace the global list
       return subProfiles.flatMap(p => p.blockedFlairs || []);
     }
   }
@@ -86,20 +276,6 @@ function getEffectiveBlockedFlairs(profiles, subreddit) {
   return global?.blockedFlairs || [];
 }
 
-/**
- * Home-feed subreddits that should always fall back to the Global profile.
- * "all", "popular", and "friends" are Reddit meta-feeds, not real communities.
- */
-const HOME_SUBS = new Set(['all', 'popular', 'friends']);
-
-/**
- * Return the profile ID that should be active for the given subreddit.
- * Used to keep the popup in sync when navigating between subreddits.
- *
- * @param {object[]} profiles
- * @param {string|null} subreddit — lowercase
- * @returns {string} profileId
- */
 function getMatchingProfileId(profiles, subreddit) {
   if (!subreddit || HOME_SUBS.has(subreddit)) return 'global';
   const match = profiles.find(p =>
@@ -110,14 +286,43 @@ function getMatchingProfileId(profiles, subreddit) {
   return match ? match.id : 'global';
 }
 
-// ── Post Key ───────────────────────────────────────────────────────────────
+// ── Post Key & ID Extraction ───────────────────────────────────────────────
+
+function getPostId(postEl) {
+  if (isOldReddit()) {
+    return postEl.getAttribute('data-fullname') || postEl.id || null;
+  }
+
+  const attrId =
+    postEl.getAttribute('post-id') ||
+    postEl.getAttribute('id') ||
+    postEl.getAttribute('fullname') ||
+    postEl.getAttribute('name');
+
+  if (attrId) {
+    const match = attrId.match(/t3_[a-z0-9]+/i);
+    if (match) return match[0].toLowerCase();
+    return attrId.toLowerCase();
+  }
+
+  const permalink = postEl.getAttribute('permalink');
+  if (permalink) {
+    const match = permalink.match(/comments\/([a-z0-9]+)/i);
+    if (match) return `t3_${match[1].toLowerCase()}`;
+  }
+
+  return null;
+}
 
 function getPostKey(postEl) {
   if (isOldReddit()) {
     return postEl.getAttribute('data-fullname') || postEl.id || null;
   }
+  const id = getPostId(postEl);
+  if (id) return id;
+  const permalink = postEl.getAttribute('permalink');
+  if (permalink) return normalizePermalink(permalink);
   return (
-    postEl.getAttribute('permalink') ||
     postEl.getAttribute('post-id')   ||
     postEl.getAttribute('id')        ||
     postEl.getAttribute('fullname')  ||
@@ -125,11 +330,12 @@ function getPostKey(postEl) {
   );
 }
 
-// ── Flair Extraction ───────────────────────────────────────────────────────
+// ── Flair Extraction (Multi-Tier) ──────────────────────────────────────────
 
 function extractFlairs(postEl) {
   const flairs = new Set();
 
+  // Tier 1: DOM Elements & Attributes
   if (isOldReddit()) {
     postEl.querySelectorAll('.linkflairlabel, .flair').forEach(el => {
       const text = el.textContent.trim();
@@ -171,7 +377,7 @@ function extractFlairs(postEl) {
         const url   = new URL(a.href);
         const flair = url.searchParams.get('flair_name') || url.searchParams.get('flair_text');
         if (flair) flairs.add(decodeURIComponent(flair));
-      } catch {/* malformed href */}
+      } catch {}
     });
 
     // 5. Inline flair spans / badges
@@ -186,16 +392,46 @@ function extractFlairs(postEl) {
     });
   }
 
+  // Tier 2: Check Post Flair Cache (from SSR parser or Batch API)
+  const postId = getPostId(postEl);
+  if (postId) {
+    const cachedById = _postFlairCache.get(postId) || _postFlairCache.get(postId.replace(/^t3_/, ''));
+    if (cachedById?.flairs) {
+      cachedById.flairs.forEach(f => flairs.add(f));
+    }
+  }
+
+  const permalink = postEl.getAttribute('permalink');
+  if (permalink) {
+    const norm = normalizePermalink(permalink);
+    const cachedByLink = _postFlairCache.get(norm) || _postFlairCache.get(permalink);
+    if (cachedByLink?.flairs) {
+      cachedByLink.flairs.forEach(f => flairs.add(f));
+    }
+  }
+
+  // Tier 3: If no flair found and not on Old Reddit, trigger batch API query
+  if (flairs.size === 0 && !isOldReddit() && postId) {
+    queuePostIdForFlairFetch(postId);
+  }
+
   return [...flairs];
 }
 
 // ── Matching ───────────────────────────────────────────────────────────────
 
+function normalizeFlairText(str) {
+  if (typeof str !== 'string') return '';
+  return str.replace(/\s+/g, ' ').trim().toLowerCase();
+}
+
 function matchesFlair(postFlairs, blockedFlairs) {
   for (const postFlair of postFlairs) {
-    const pf = postFlair.toLowerCase();
+    const pf = normalizeFlairText(postFlair);
+    if (!pf) continue;
     for (const blocked of blockedFlairs) {
-      if (pf.includes(blocked.toLowerCase())) {
+      const bf = normalizeFlairText(blocked);
+      if (bf && pf === bf) {
         return { matched: true, matchedFlair: postFlair };
       }
     }
@@ -326,10 +562,12 @@ function postSelector() {
     : 'shreddit-post';
 }
 
-function scanPosts(settings, elements) {
+function scanPosts(settings, elements = null) {
+  if (!settings) return;
   const posts = elements
     ? elements
     : [...document.querySelectorAll(postSelector())];
+
   let lifetimeDelta = 0;
   posts.forEach(el => {
     lifetimeDelta += processPost(el, settings);
@@ -357,9 +595,7 @@ function persistCounts(lifetimeDelta = 0) {
       count:   sessionCount,
       enabled,
     }).catch(() => {});
-  } catch {
-    // Extension context invalidated — ignore.
-  }
+  } catch {}
 }
 
 // ── MutationObserver ───────────────────────────────────────────────────────
@@ -374,16 +610,29 @@ function handleMutations(mutations) {
   const selector = postSelector();
 
   for (const mutation of mutations) {
-    for (const node of mutation.addedNodes) {
-      if (node.nodeType !== Node.ELEMENT_NODE) continue;
-      if (node.matches?.(selector)) _pendingNewPosts.add(node);
-      node.querySelectorAll?.(selector).forEach(p => _pendingNewPosts.add(p));
+    if (mutation.type === 'childList') {
+      for (const node of mutation.addedNodes) {
+        if (node.nodeType !== Node.ELEMENT_NODE) continue;
+        const elem = /** @type {Element} */ (node);
+        if (elem.matches?.(selector)) _pendingNewPosts.add(elem);
+        elem.querySelectorAll?.(selector).forEach(p => _pendingNewPosts.add(p));
+        const closest = elem.closest?.(selector);
+        if (closest) _pendingNewPosts.add(closest);
+      }
+    } else if (mutation.type === 'attributes') {
+      const target = mutation.target;
+      if (target.nodeType === Node.ELEMENT_NODE) {
+        const elem = /** @type {Element} */ (target);
+        if (elem.matches?.(selector)) _pendingNewPosts.add(elem);
+        const closest = elem.closest?.(selector);
+        if (closest) _pendingNewPosts.add(closest);
+      }
     }
   }
 
   if (_pendingNewPosts.size === 0) return;
 
-  clearTimeout(_debounceTimer);
+  if (_debounceTimer !== null) clearTimeout(_debounceTimer);
   _debounceTimer = setTimeout(() => {
     if (!_currentSettings || _pendingNewPosts.size === 0) return;
     let lifetimeDelta = 0;
@@ -400,8 +649,16 @@ function startObserver() {
   _observer = new MutationObserver(handleMutations);
   const target = isOldReddit()
     ? (document.getElementById('siteTable') || document.body)
-    : document.body;
-  _observer.observe(target, { childList: true, subtree: true });
+    : (document.body || document.documentElement);
+
+  if (target) {
+    _observer.observe(target, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: SHREDDIT_FLAIR_ATTRS,
+    });
+  }
 }
 
 // ── Settings Loading ───────────────────────────────────────────────────────
@@ -411,10 +668,8 @@ async function loadSettings() {
     'enabled', 'filterMode', 'profiles', 'blockedFlairs', 'lifetimeHiddenCount',
   ]);
 
-  // Bootstrap lifetime counter from storage
   _lifetimeHiddenCount = stored.lifetimeHiddenCount || 0;
 
-  // Migration: if profiles key doesn't exist, build it from old flat blockedFlairs
   let profiles = stored.profiles;
   if (!profiles) {
     profiles = [{
@@ -425,14 +680,13 @@ async function loadSettings() {
     }];
     chrome.storage.local.set({ profiles });
   } else {
-    // Migration: update 'Global' -> 'General'
     profiles = profiles.map(p => p.id === 'global' && p.name === 'Global' ? { ...p, name: 'General' } : p);
   }
 
   const subreddit = getCurrentSubreddit();
 
   return {
-    enabled:       stored.enabled    !== undefined ? stored.enabled    : true,
+    enabled:       stored.enabled !== undefined ? stored.enabled : true,
     filterMode:    stored.filterMode || 'remove',
     profiles,
     blockedFlairs: getEffectiveBlockedFlairs(profiles, subreddit),
@@ -441,14 +695,8 @@ async function loadSettings() {
 
 // ── Subreddit Flair Extractor (Multi-Source & Cached) ─────────────────────
 
-/** In-memory cache of extracted flairs per subreddit */
 const _subredditFlairCache = new Map();
 
-/**
- * Ultra-Lean Subreddit Flair Extractor:
- * 1. Tries Reddit's official link_flair_v2.json endpoint (tiny ~2 KB template list).
- * 2. If link_flair_v2 is empty/forbidden, falls back to a single light /hot.json?limit=25 (~15 KB).
- */
 async function fetchSubredditFlairs(subreddit) {
   const flairs = new Set();
   if (!subreddit) return flairs;
@@ -463,7 +711,6 @@ async function fetchSubredditFlairs(subreddit) {
   };
 
   try {
-    // Primary: Official flair template API (2 KB, fast)
     const resp = await fetch(`/r/${sub}/api/link_flair_v2.json`, {
       headers: { 'Accept': 'application/json' },
       credentials: 'include',
@@ -478,12 +725,11 @@ async function fetchSubredditFlairs(subreddit) {
             item.richtext.forEach(rt => addText(rt.t));
           }
         });
-        return flairs; // Fast exit if primary succeeded!
+        return flairs;
       }
     }
   } catch {}
 
-  // Fallback: Single light fetch of top 25 hot posts (~15 KB)
   try {
     const resp = await fetch(`/r/${sub}/hot.json?limit=25`, {
       headers: { 'Accept': 'application/json' },
@@ -532,59 +778,68 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
   }
 
   if (message.action === 'GET_PAGE_FLAIRS') {
-    // Multi-source flair extraction: DOM + embedded JSON + v2/v1 API + Hot/New 100 posts
     (async () => {
       const subreddit = getCurrentSubreddit();
       const flairSet  = new Set();
 
-      // 1. In-memory cache for this subreddit
-      if (subreddit && _subredditFlairCache.has(subreddit)) {
-        _subredditFlairCache.get(subreddit).forEach(f => flairSet.add(f));
-      }
+      if (subreddit && !HOME_SUBS.has(subreddit)) {
+        // ── SUBREDDIT VIEW (e.g. /r/technology) ───────────────────────────
+        // Only return flairs belonging to THIS subreddit. Never leak wider homepage feeds.
 
-      // 2. DOM elements scan (visible posts)
-      document.querySelectorAll(postSelector()).forEach(postEl => {
-        extractFlairs(postEl).forEach(f => flairSet.add(f));
-      });
+        // 1. Cached flairs for this specific subreddit
+        if (_subredditFlairCache.has(subreddit)) {
+          _subredditFlairCache.get(subreddit).forEach(f => flairSet.add(f));
+        }
 
-      // 3. Embedded page script tags
-      document.querySelectorAll('script[type="application/json"], script[id*="data"], script[id*="state"]').forEach(script => {
-        try {
-          const text = script.textContent;
-          if (!text || text.length > 500000) return;
-          const matches = text.match(/"linkFlairText"\s*:\s*"([^"]+)"|"flairText"\s*:\s*"([^"]+)"|"link_flair_text"\s*:\s*"([^"]+)"/g);
-          if (matches) {
-            matches.forEach(m => {
-              const val = m.split(':')[1]?.replace(/["\s]/g, '').replace(String.fromCharCode(125), '').trim();
-              if (val && val.length < 120) flairSet.add(val);
-            });
+        // 2. DOM elements scan (visible posts on current subreddit page)
+        document.querySelectorAll(postSelector()).forEach(postEl => {
+          extractFlairs(postEl).forEach(f => flairSet.add(f));
+        });
+
+        // 3. Post flair cache items explicitly matching this subreddit
+        _postFlairCache.forEach(entry => {
+          if (entry.subreddit && entry.subreddit.toLowerCase() === subreddit) {
+            entry.flairs.forEach(f => flairSet.add(f));
           }
-        } catch {}
-      });
+        });
 
-      // 4. Fetch comprehensive API flairs (v2, v1, hot 100, new 100)
-      if (subreddit) {
+        // 4. Fetch official API flairs for this subreddit (link_flair_v2 & hot fallback)
         try {
           const apiFlairs = await fetchSubredditFlairs(subreddit);
           apiFlairs.forEach(f => flairSet.add(f));
         } catch {}
 
-        // Cache merged result for fast retrieval
         _subredditFlairCache.set(subreddit, flairSet);
+
+      } else {
+        // ── HOMEPAGE / GLOBAL FEED VIEW (e.g. www.reddit.com/ or /r/all) ───
+        // Return flairs discovered on the current feed.
+
+        // 1. DOM elements scan (visible posts on feed)
+        document.querySelectorAll(postSelector()).forEach(postEl => {
+          extractFlairs(postEl).forEach(f => flairSet.add(f));
+        });
+
+        // 2. Cached flairs from feed posts
+        _postFlairCache.forEach(entry => {
+          if (entry.flairs) {
+            entry.flairs.forEach(f => flairSet.add(f));
+          }
+        });
       }
 
       sendResponse({
-        flairs:    [...flairSet].sort((a, b) => a.localeCompare(b)),
+        flairs:    [...flairSet].sort((a, b) => String(a).localeCompare(String(b))),
         subreddit: subreddit || null,
       });
     })();
-    return true; // keep channel open for async sendResponse
+    return true;
   }
 
   return true;
 });
 
-// ── Storage Change Listener (keyboard shortcut fallback) ───────────────────
+// ── Storage Change Listener ────────────────────────────────────────────────
 
 chrome.storage.onChanged.addListener((changes, area) => {
   if (area !== 'local') return;
@@ -597,7 +852,6 @@ chrome.storage.onChanged.addListener((changes, area) => {
   if (Object.keys(updated).length === 0) return;
 
   _currentSettings = { ..._currentSettings, ...updated };
-  // Recompute effective flairs whenever profiles or toggle state change
   const subreddit = getCurrentSubreddit();
   _currentSettings.blockedFlairs = getEffectiveBlockedFlairs(
     _currentSettings.profiles || [],
@@ -608,11 +862,6 @@ chrome.storage.onChanged.addListener((changes, area) => {
 
 // ── Context Guard ─────────────────────────────────────────────────────────
 
-/**
- * Returns false when the extension has been reloaded/updated and this
- * content script's context is no longer valid. All chrome.* API calls
- * will throw if called after invalidation, so we check first.
- */
 function isContextAlive() {
   try {
     return !!chrome.runtime?.id;
@@ -623,16 +872,7 @@ function isContextAlive() {
 
 // ── Navigation Handler ─────────────────────────────────────────────────────
 
-/**
- * Called on every URL change (SPA navigation, back/forward, pushState).
- * 1. Recomputes the effective flair list for the new subreddit.
- * 2. Writes activeProfileId to storage so the popup auto-switches.
- * 3. Re-scans the DOM and restarts the MutationObserver.
- *
- * @param {boolean} [resetSession] — clear session counts (true for clean navs)
- */
 function handleNavigation(resetSession = true) {
-  // Extension was reloaded — stop doing anything chrome-API related.
   if (!isContextAlive() || !_currentSettings) return;
 
   if (resetSession) {
@@ -641,21 +881,25 @@ function handleNavigation(resetSession = true) {
     } catch {}
 
     _filteredPostKeys.clear();
+    _postFlairCache.clear();
+    _fetchedPostIds.clear();
+    _pendingBatchPostIds.clear();
+    if (_batchFetchTimer !== null) {
+      clearTimeout(_batchFetchTimer);
+      _batchFetchTimer = null;
+    }
     document.querySelectorAll(`.${STUB_CLASS}`).forEach(s => s.remove());
   }
 
   const subreddit = getCurrentSubreddit();
   const profiles  = _currentSettings.profiles || [];
 
-  // Recompute which flairs to block
   _currentSettings.blockedFlairs = getEffectiveBlockedFlairs(profiles, subreddit);
 
-  // Tell the popup which profile is now active (it listens via storage.onChanged)
   try {
     const profileId = getMatchingProfileId(profiles, subreddit);
     chrome.storage.local.set({ activeProfileId: profileId });
   } catch {
-    // Context invalidated between the check and the call — safe to ignore.
     return;
   }
 
@@ -670,6 +914,7 @@ async function main() {
 
   const delay = document.readyState === 'complete' ? 0 : 600;
   setTimeout(() => {
+    extractEmbeddedScriptFlairs();
     scanPosts(_currentSettings);
     startObserver();
   }, delay);
@@ -677,24 +922,25 @@ async function main() {
   // ── Intercept History API (most reliable SPA detection) ──────────────────
   // Reddit uses pushState for intra-app navigation. By wrapping it we catch
   // every URL change before any soft-nav events fire.
-  let _lastHref = location.href;
+  // The 400ms delay gives Reddit time to unmount old DOM before we scan.
+  let _lastPathname = location.pathname;
 
   const _origPushState = history.pushState.bind(history);
   history.pushState = function (...args) {
     _origPushState(...args);
-    if (location.href !== _lastHref) {
-      _lastHref = location.href;
+    if (location.pathname !== _lastPathname) {
+      _lastPathname = location.pathname;
       setTimeout(() => handleNavigation(true), 400);
     }
   };
 
-  // replaceState fires very frequently on Reddit (scroll position etc.)
-  // — only act on it when the pathname actually changes.
+  // replaceState fires very frequently on Reddit (scroll position, pagination
+  // cursors, etc.) — only act on it when the pathname actually changes.
   const _origReplaceState = history.replaceState.bind(history);
   history.replaceState = function (...args) {
     _origReplaceState(...args);
-    if (location.href !== _lastHref) {
-      _lastHref = location.href;
+    if (location.pathname !== _lastPathname) {
+      _lastPathname = location.pathname;
       setTimeout(() => handleNavigation(false), 400);
     }
   };
@@ -712,22 +958,21 @@ async function main() {
 
   // ── popstate (browser Back/Forward button, old Reddit) ───────────────────
   window.addEventListener('popstate', () => {
-    if (location.href !== _lastHref) {
-      _lastHref = location.href;
+    if (location.pathname !== _lastPathname) {
+      _lastPathname = location.pathname;
       setTimeout(() => handleNavigation(true), 300);
     }
   });
 
   // ── URL polling fallback (catches edge cases all others miss) ─────────────
   // Runs every 1.5 s with negligible CPU cost.
-  // Clears itself when the extension is reloaded (context invalidated).
   const _pollInterval = setInterval(() => {
     if (!isContextAlive()) {
       clearInterval(_pollInterval);
       return;
     }
-    if (location.href !== _lastHref) {
-      _lastHref = location.href;
+    if (location.pathname !== _lastPathname) {
+      _lastPathname = location.pathname;
       handleNavigation(true);
     }
   }, 1500);

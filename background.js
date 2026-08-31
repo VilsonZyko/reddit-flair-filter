@@ -1,9 +1,18 @@
 // Reddit Flair Filter — Background Service Worker
 
+let _storageQueue = Promise.resolve();
+
+function enqueueStorageUpdate(task) {
+  _storageQueue = _storageQueue
+    .then(() => task())
+    .catch((err) => console.error('[RFF] Storage queue error:', err));
+  return _storageQueue;
+}
+
 // ── Startup & Install Handlers ──────────────────────────────────────────────
 chrome.runtime.onInstalled.addListener(async ({ reason }) => {
   if (reason === 'install') {
-    chrome.storage.local.set({
+    await chrome.storage.local.set({
       enabled:             true,
       filterMode:          'remove',
       profiles:            [{ id: 'global', name: 'General', subreddits: [], blockedFlairs: [] }],
@@ -32,8 +41,6 @@ chrome.runtime.onInstalled.addListener(async ({ reason }) => {
 
 // ── Browser Startup: Reset active profile to General & reset session counter ──
 chrome.runtime.onStartup.addListener(async () => {
-  // When Chrome is reopened, reset activeProfileId to 'global' (General)
-  // and reset session hiddenCount to 0.
   const stored = await chrome.storage.local.get(['profiles']);
   if (Array.isArray(stored.profiles)) {
     let modified = false;
@@ -55,38 +62,35 @@ chrome.runtime.onStartup.addListener(async () => {
   });
 });
 
-// ── Tab Close Handler: Reset session count when all Reddit tabs close ────────
+// ── Tab Close Handler: Transfer closed tab's hidden count to closedTabsHiddenCount ──
 chrome.tabs.onRemoved.addListener((tabId) => {
-  chrome.storage.local.get(['tabHiddenCounts', 'closedTabsHiddenCount'], (stored) => {
+  enqueueStorageUpdate(async () => {
+    const stored = await chrome.storage.local.get(['tabHiddenCounts', 'closedTabsHiddenCount']);
     const tabCounts = stored.tabHiddenCounts || {};
-    const lastCount = tabCounts[tabId] || 0;
-
+    const lastCount = Number(tabCounts[tabId]) || 0;
     delete tabCounts[tabId];
-    const newClosed = (stored.closedTabsHiddenCount || 0) + lastCount;
 
-    chrome.tabs.query({ url: ['*://www.reddit.com/*', '*://old.reddit.com/*'] }, (redditTabs) => {
-      if (!redditTabs || redditTabs.length === 0) {
-        // All Reddit tabs closed! Reset session counters and active profile back to General
-        chrome.storage.local.set({
-          activeProfileId:       'global',
-          hiddenCount:           0,
-          closedTabsHiddenCount: 0,
-          tabHiddenCounts:       {},
-        });
-      } else {
-        let activeSum = 0;
-        for (const id in tabCounts) {
-          activeSum += (tabCounts[id] || 0);
-        }
-        const totalSession = activeSum + newClosed;
-
-        chrome.storage.local.set({
-          tabHiddenCounts:       tabCounts,
-          closedTabsHiddenCount: newClosed,
-          hiddenCount:           totalSession,
-        });
+    const redditTabs = await chrome.tabs.query({ url: ['*://www.reddit.com/*', '*://old.reddit.com/*'] });
+    if (!redditTabs || redditTabs.length === 0) {
+      // All Reddit tabs closed: Reset session counters
+      await chrome.storage.local.set({
+        activeProfileId:       'global',
+        hiddenCount:           0,
+        closedTabsHiddenCount: 0,
+        tabHiddenCounts:       {},
+      });
+    } else {
+      const newClosed = (Number(stored.closedTabsHiddenCount) || 0) + lastCount;
+      let activeSum = 0;
+      for (const id in tabCounts) {
+        activeSum += (Number(tabCounts[id]) || 0);
       }
-    });
+      await chrome.storage.local.set({
+        tabHiddenCounts:       tabCounts,
+        closedTabsHiddenCount: newClosed,
+        hiddenCount:           activeSum + newClosed,
+      });
+    }
   });
 });
 
@@ -94,7 +98,7 @@ chrome.tabs.onRemoved.addListener((tabId) => {
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (message.action === 'UPDATE_BADGE') {
     const count   = message.count   ?? 0;
-    const enabled = message.enabled !== false; // default true if absent
+    const enabled = message.enabled !== false;
     const tabId   = sender.tab?.id;
     if (tabId !== undefined) {
       if (!enabled) {
@@ -115,24 +119,35 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     const tabId = sender.tab?.id;
     if (tabId === undefined) return;
 
-    const count = message.count || 0;
-    const lifetimeDelta = message.lifetimeDelta || 0;
+    const count = Number(message.count) || 0;
+    const lifetimeDelta = Math.max(0, Number(message.lifetimeDelta) || 0);
 
-    chrome.storage.local.get(['tabHiddenCounts', 'closedTabsHiddenCount', 'lifetimeHiddenCount'], (stored) => {
+    enqueueStorageUpdate(async () => {
+      const stored = await chrome.storage.local.get([
+        'tabHiddenCounts',
+        'closedTabsHiddenCount',
+        'lifetimeHiddenCount',
+      ]);
+
       const tabCounts = stored.tabHiddenCounts || {};
       tabCounts[tabId] = count;
 
-      const newLifetime = (stored.lifetimeHiddenCount || 0) + lifetimeDelta;
-
       let activeSum = 0;
       for (const id in tabCounts) {
-        activeSum += (tabCounts[id] || 0);
+        activeSum += (Number(tabCounts[id]) || 0);
       }
 
-      const closedCount = stored.closedTabsHiddenCount || 0;
+      const closedCount = Number(stored.closedTabsHiddenCount) || 0;
       const totalSession = activeSum + closedCount;
 
-      chrome.storage.local.set({
+      const currentLifetime = Number(stored.lifetimeHiddenCount) || 0;
+      let newLifetime = currentLifetime + lifetimeDelta;
+
+      if (newLifetime < totalSession) {
+        newLifetime = totalSession;
+      }
+
+      await chrome.storage.local.set({
         tabHiddenCounts:     tabCounts,
         lifetimeHiddenCount: newLifetime,
         hiddenCount:         totalSession,
@@ -145,21 +160,27 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     const tabId = sender.tab?.id;
     if (tabId === undefined) return;
 
-    chrome.storage.local.get(['tabHiddenCounts', 'closedTabsHiddenCount'], (stored) => {
+    enqueueStorageUpdate(async () => {
+      const stored = await chrome.storage.local.get([
+        'tabHiddenCounts',
+        'closedTabsHiddenCount',
+        'lifetimeHiddenCount',
+      ]);
+
       const tabCounts = stored.tabHiddenCounts || {};
-      const lastCount = tabCounts[tabId] || 0;
+      const lastCount = Number(tabCounts[tabId]) || 0;
 
       delete tabCounts[tabId];
-      const newClosed = (stored.closedTabsHiddenCount || 0) + lastCount;
+      const newClosed = (Number(stored.closedTabsHiddenCount) || 0) + lastCount;
 
       let activeSum = 0;
       for (const id in tabCounts) {
-        activeSum += (tabCounts[id] || 0);
+        activeSum += (Number(tabCounts[id]) || 0);
       }
 
       const totalSession = activeSum + newClosed;
 
-      chrome.storage.local.set({
+      await chrome.storage.local.set({
         tabHiddenCounts:       tabCounts,
         closedTabsHiddenCount: newClosed,
         hiddenCount:           totalSession,
@@ -176,7 +197,6 @@ chrome.commands.onCommand.addListener(async (command) => {
   const stored     = await chrome.storage.local.get(['enabled', 'filterMode', 'profiles']);
   const newEnabled = !stored.enabled;
 
-  // If turning filter off, reset session count
   if (!newEnabled) {
     await chrome.storage.local.set({
       enabled:               newEnabled,
@@ -188,7 +208,6 @@ chrome.commands.onCommand.addListener(async (command) => {
     await chrome.storage.local.set({ enabled: newEnabled });
   }
 
-  // Notify all open Reddit tabs so they re-scan immediately
   const profiles   = stored.profiles   || [{ id: 'global', name: 'General', subreddits: [], blockedFlairs: [] }];
   const filterMode = stored.filterMode || 'remove';
   const tabs       = await chrome.tabs.query({ url: ['*://www.reddit.com/*', '*://old.reddit.com/*'] });
@@ -200,6 +219,6 @@ chrome.commands.onCommand.addListener(async (command) => {
       enabled:    newEnabled,
       filterMode: filterMode,
       profiles:   profiles,
-    }).catch(() => {}); // Tab may not have a content script
+    }).catch(() => {});
   }
 });

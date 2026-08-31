@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Reddit Flair Filter",
-  "version": "1.1.1",
+  "version": "1.2.0",
   "description": "Hide or collapse Reddit posts by flair with one click. Works on modern & old Reddit, survives infinite scroll, zero tracking.",
   "permissions": [
     "storage",
@@ -16,7 +16,9 @@
   ],
   "commands": {
     "toggle-filter": {
-      "suggested_key": { "default": "Alt+Shift+F" },
+      "suggested_key": {
+        "default": "Alt+Shift+F"
+      },
       "description": "Toggle Reddit Flair Filter on/off"
     }
   },

@@ -1,13 +1,36 @@
-# Reddit Flair Filter
+<div align="center">
+  <a href="https://chromewebstore.google.com/detail/agkmelnndepjnnhockpepoeonceleodi">
+    <img src="icons/icon128.png" alt="Reddit Flair Filter" width="128" height="128" />
+  </a>
 
-> **Hide Reddit posts by flair — instantly, privately, and persistently.**
+  <h1>Reddit Flair Filter</h1>
 
-A Manifest V3 Chrome extension that lets you block Reddit posts by their flair tag. Create per-subreddit profiles, let the filter auto-switch as you navigate, and track how much noise you've cut out — all without a single network request leaving your device.
+  > **Hide Reddit posts by flair — instantly, privately, and persistently.**
 
-![Chrome Extension](https://img.shields.io/badge/Chrome-Extension-orange?logo=googlechrome&logoColor=white)
-![Manifest V3](https://img.shields.io/badge/Manifest-V3-blue)
-![No tracking](https://img.shields.io/badge/No_tracking-%E2%9C%93-green)
-![Vanilla JS](https://img.shields.io/badge/Vanilla-JS-yellow)
+  A Manifest V3 Chrome extension that lets you block Reddit posts by their flair tag. Create per-subreddit profiles, let the filter auto-switch as you navigate, and track how much noise you've cut out — all without a single network request leaving your device.
+
+  ![Chrome Extension](https://img.shields.io/badge/Chrome-Extension-orange?logo=googlechrome&amp;logoColor=white)
+  ![Manifest V3](https://img.shields.io/badge/Manifest-V3-blue)
+  ![No tracking](https://img.shields.io/badge/No_tracking-%E2%9C%93-green)
+  ![Vanilla JS](https://img.shields.io/badge/Vanilla-JS-yellow)
+
+  [**Install from Chrome Web Store →**](https://chromewebstore.google.com/detail/agkmelnndepjnnhockpepoeonceleodi)
+</div>
+
+---
+
+### Jump to:
+
+1. [Features](#features)
+2. [Installation](#installation)
+3. [Usage](#usage)
+4. [Filter Modes](#filter-modes)
+5. [Permissions Explained](#permissions-explained)
+6. [File Structure](#file-structure)
+7. [How It Works](#how-it-works)
+8. [Privacy](#privacy)
+9. [Contributing](#contributing)
+10. [License](#license)
 
 ---
 
@@ -15,7 +38,7 @@ A Manifest V3 Chrome extension that lets you block Reddit posts by their flair t
 
 ### Core Filtering
 - **Block by flair** — add any flair text; matched posts disappear instantly from the feed
-- **Partial & case-insensitive matching** — blocking `"news"` also hides `"Breaking News"` and `"Tech News"`
+- **Exact case-insensitive matching** — blocking `"Discussion"` hides posts flaired exactly as `"Discussion"` or `"discussion"`, but not `"Manga Discussion"`
 - **Two filter modes**
   - **Remove** — post is completely hidden (`display: none`)
   - **Collapse** — post shrinks to a labelled bar; click it to reveal the post
@@ -40,9 +63,10 @@ A Manifest V3 Chrome extension that lets you block Reddit posts by their flair t
 ### Navigation
 - **SPA-aware** — works through Reddit's client-side routing with no page reload needed
 - **Infinite scroll** — a debounced `MutationObserver` (120ms) catches and filters posts as they load
+- **Deferred flair hydration** — attribute watching catches flairs that Reddit loads after the initial render
 - **Both Reddits** — works on `www.reddit.com` and `old.reddit.com`
 
-### Data & Privacy
+### Data &amp; Privacy
 - **Export / Import** — back up and restore all profiles and settings as a JSON file
 - **Zero tracking** — no analytics, no telemetry, no external requests of any kind
 - **All data local** — everything lives in `chrome.storage.local` on your device
@@ -141,17 +165,18 @@ reddit-flair-filter/
 ## How It Works
 
 1. On every Reddit page load, `content.js` reads settings from `chrome.storage.local` and scans all `<shreddit-post>` or `div.thing` elements.
-2. A `MutationObserver` watches the feed for newly loaded posts (infinite scroll), debounced at 120ms.
-3. When you change anything in the popup, it writes to `chrome.storage.local` **and** sends a `SETTINGS_UPDATED` message directly to the content script — no reload needed.
-4. On SPA navigation, `content.js` intercepts `history.pushState`, listens for `soft-nav:end`, and polls the URL every 1.5s as a fallback. The matching subreddit profile activates and `activeProfileId` is written to storage. The open popup reacts via `chrome.storage.onChanged`.
-5. The flair suggestion list merges a DOM scan with a call to Reddit's `/r/{sub}/api/link_flair_v2.json` endpoint — the same one Reddit's own UI uses — within the browser's same-origin context.
+2. A `MutationObserver` watches the feed for newly loaded posts (infinite scroll), debounced at 120ms. It also watches for attribute changes on flair-related attributes (`flair-text`, `post-flair-text`, etc.) to catch flairs that Reddit hydrates after the initial render.
+3. For posts with no visible flair, the extension falls back to a batch `/api/info.json` query to resolve flair data from Reddit's API.
+4. When you change anything in the popup, it writes to `chrome.storage.local` **and** sends a `SETTINGS_UPDATED` message directly to the content script — no reload needed.
+5. On SPA navigation, `content.js` intercepts `history.pushState`, listens for `soft-nav:end`, and polls the URL every 1.5s as a fallback. The matching subreddit profile activates and `activeProfileId` is written to storage. The open popup reacts via `chrome.storage.onChanged`.
+6. The flair suggestion list merges a DOM scan with a call to Reddit's `/r/{sub}/api/link_flair_v2.json` endpoint — the same one Reddit's own UI uses — within the browser's same-origin context.
 
 ---
 
 ## Privacy
 
 - All data is stored locally via `chrome.storage.local`
-- The only network request is a same-origin call to Reddit's `/api/link_flair_v2.json` when you open the popup on a subreddit — read-only flair metadata, using your browser's existing session
+- The only network requests are same-origin calls to Reddit's own API endpoints (`/api/link_flair_v2.json` and `/api/info.json`) when resolving flair data — read-only metadata, using your browser's existing session
 - No analytics, no telemetry, no remote code, no external servers
 
 ---

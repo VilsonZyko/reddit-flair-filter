@@ -118,8 +118,8 @@ async function init() {
   }
 
   // Session + lifetime stats from storage
-  const sessionVal  = Number(stored.hiddenCount)        || 0;
-  const lifetimeVal = Number(stored.lifetimeHiddenCount) || 0;
+  const sessionVal  = Number(stored.hiddenCount) || 0;
+  const lifetimeVal = Math.max(Number(stored.lifetimeHiddenCount) || 0, sessionVal);
 
   sessionCountEl.textContent  = sessionVal.toLocaleString();
   sessionCountEl.title        = `${sessionVal.toLocaleString()} posts hidden this session`;
@@ -517,16 +517,17 @@ function clearHint() {
 }
 
 // ── Live Count + Profile Updates from storage ─────────────────────────────
-chrome.storage.onChanged.addListener((changes) => {
-  if (changes.hiddenCount?.newValue !== undefined) {
-    const val = Number(changes.hiddenCount.newValue) || 0;
-    sessionCountEl.textContent = val.toLocaleString();
-    sessionCountEl.title        = `${val.toLocaleString()} posts hidden this session`;
-  }
-  if (changes.lifetimeHiddenCount?.newValue !== undefined) {
-    const val = Number(changes.lifetimeHiddenCount.newValue) || 0;
-    lifetimeCountEl.textContent = formatCompactCount(val);
-    lifetimeCountEl.title       = `${val.toLocaleString()} total posts hidden lifetime`;
+chrome.storage.onChanged.addListener(async (changes) => {
+  if (changes.hiddenCount || changes.lifetimeHiddenCount) {
+    const stored = await chrome.storage.local.get(['hiddenCount', 'lifetimeHiddenCount']);
+    const sessionVal = Number(stored.hiddenCount) || 0;
+    const lifetimeVal = Math.max(Number(stored.lifetimeHiddenCount) || 0, sessionVal);
+
+    sessionCountEl.textContent = sessionVal.toLocaleString();
+    sessionCountEl.title        = `${sessionVal.toLocaleString()} posts hidden this session`;
+
+    lifetimeCountEl.textContent = formatCompactCount(lifetimeVal);
+    lifetimeCountEl.title       = `${lifetimeVal.toLocaleString()} total posts hidden lifetime`;
   }
   // SPA navigation: content.js writes activeProfileId when the URL changes
   if (changes.activeProfileId?.newValue !== undefined) {
