@@ -910,6 +910,13 @@ function handleNavigation(resetSession = true) {
     } catch {}
 
     _filteredPostKeys.clear();
+    try {
+      chrome.runtime.sendMessage({
+        action: 'UPDATE_BADGE',
+        count: 0,
+        enabled: _currentSettings?.enabled !== false
+      }).catch(() => {});
+    } catch {}
     _postFlairCache.clear();
     _fetchedPostIds.clear();
     _pendingBatchPostIds.clear();
