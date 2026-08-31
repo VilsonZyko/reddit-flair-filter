@@ -60,6 +60,7 @@ let state = {
 
 let _currentSubreddit = null; // set once GET_PAGE_FLAIRS responds
 let _lastSuggestions  = [];
+let _emojiMap = {};
 
 // ── Helpers ────────────────────────────────────────────────────────────────
 async function getActiveTab() {
@@ -84,6 +85,20 @@ function formatCompactCount(num) {
   }
   const val = Math.floor(n / 100000) / 10;
   return (val % 1 === 0 ? val.toFixed(0) : val.toFixed(1)) + 'M';
+}
+
+function renderFlairTextToHTML(text, emojiMap) {
+  if (!text) return '';
+  const escaped = text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  if (!emojiMap || Object.keys(emojiMap).length === 0) return escaped;
+
+  let html = escaped;
+  for (const [alias, url] of Object.entries(emojiMap)) {
+    const escapedAlias = alias.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    const imgHtml = `<img src="${url.replace(/"/g, '&quot;')}" alt="${escapedAlias}" title="${escapedAlias}" class="flair-emoji" style="height:1.2em; vertical-align:-0.2em; border-radius:2px; display:inline-block; margin:0 1px;">`;
+    html = html.split(escapedAlias).join(imgHtml);
+  }
+  return html;
 }
 
 // ── Init ───────────────────────────────────────────────────────────────────
@@ -368,11 +383,7 @@ function renderList() {
     const badge = document.createElement('span');
     badge.className = 'flair-badge';
     badge.title = flair;
-
-    const dot = document.createElement('span');
-    dot.className = 'flair-badge-dot';
-    badge.appendChild(dot);
-    badge.appendChild(document.createTextNode(flair));
+    badge.innerHTML = renderFlairTextToHTML(flair, _emojiMap);
 
     const deleteBtn = document.createElement('button');
     deleteBtn.className = 'btn btn-icon-only';
@@ -561,6 +572,7 @@ async function requestPageFlairs() {
     if (tab?.id) {
       const response = await chrome.tabs.sendMessage(tab.id, { action: 'GET_PAGE_FLAIRS' });
       _currentSubreddit = response?.subreddit || null;
+      if (response?.emojis) _emojiMap = response.emojis;
 
       if (_currentSubreddit) {
         const matching = state.profiles.find(p =>
@@ -630,7 +642,7 @@ function renderSuggestions(flairs, updateDatalist = true) {
     chip.className = 'suggest-chip';
     chip.type      = 'button';
     chip.title     = `Block "${flair}"`;
-    chip.textContent = flair;
+    chip.innerHTML = renderFlairTextToHTML(flair, _emojiMap);
     chip.setAttribute('aria-label', `Add "${flair}" to blocklist`);
     chip.addEventListener('click', () => addFlair(flair));
     suggestList.appendChild(chip);

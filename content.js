@@ -71,6 +71,9 @@ let _lifetimeHiddenCount = 0;
  */
 const _postFlairCache = new Map();
 
+/** In-memory map of emoji alias to image URL (e.g. ":DC1:" -> "https://...") */
+const _emojiMap = new Map();
+
 /** Post IDs pending batch info query */
 const _pendingBatchPostIds = new Set();
 
@@ -207,14 +210,20 @@ async function flushBatchFlairFetch() {
         const pData = child?.data;
         if (!pData) return;
 
+        let fullText = pData.link_flair_text;
+        if (!fullText && Array.isArray(pData.link_flair_richtext)) {
+          fullText = pData.link_flair_richtext.map(rt => rt.a || rt.t || '').join('');
+        }
         const flairs = new Set();
-        if (pData.link_flair_text) flairs.add(pData.link_flair_text.trim());
+        if (fullText) flairs.add(fullText.trim());
+
         if (Array.isArray(pData.link_flair_richtext)) {
           pData.link_flair_richtext.forEach(rt => {
-            if (rt?.t) flairs.add(rt.t.trim());
+            if (rt.e === 'emoji' && rt.a && rt.u) {
+              _emojiMap.set(rt.a, rt.u);
+            }
           });
         }
-
         extractedPosts.push({
           id: pData.name || pData.id,
           permalink: pData.permalink,
@@ -720,9 +729,18 @@ async function fetchSubredditFlairs(subreddit) {
       const data = await resp.json();
       if (Array.isArray(data) && data.length > 0) {
         data.forEach(item => {
-          addText(item.text || item.label);
+          let fullText = item.text || item.label;
+          if (!fullText && Array.isArray(item.richtext)) {
+            fullText = item.richtext.map(rt => rt.a || rt.t || '').join('');
+          }
+          addText(fullText);
+
           if (Array.isArray(item.richtext)) {
-            item.richtext.forEach(rt => addText(rt.t));
+            item.richtext.forEach(rt => {
+              if (rt.e === 'emoji' && rt.a && rt.u) {
+                _emojiMap.set(rt.a, rt.u);
+              }
+            });
           }
         });
         return flairs;
@@ -741,9 +759,19 @@ async function fetchSubredditFlairs(subreddit) {
         data.data.children.forEach(child => {
           const pData = child.data;
           if (!pData) return;
-          addText(pData.link_flair_text);
+          
+          let fullText = pData.link_flair_text;
+          if (!fullText && Array.isArray(pData.link_flair_richtext)) {
+            fullText = pData.link_flair_richtext.map(rt => rt.a || rt.t || '').join('');
+          }
+          addText(fullText);
+
           if (Array.isArray(pData.link_flair_richtext)) {
-            pData.link_flair_richtext.forEach(rt => addText(rt.t));
+            pData.link_flair_richtext.forEach(rt => {
+              if (rt.e === 'emoji' && rt.a && rt.u) {
+                _emojiMap.set(rt.a, rt.u);
+              }
+            });
           }
         });
       }
@@ -831,6 +859,7 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
       sendResponse({
         flairs:    [...flairSet].sort((a, b) => String(a).localeCompare(String(b))),
         subreddit: subreddit || null,
+        emojis:    Object.fromEntries(_emojiMap),
       });
     })();
     return true;
